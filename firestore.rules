@@ -1,0 +1,369 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity & validation primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Strictly exclusive admin gate: ONLY verified yui300910@gmail.com
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'yui300910@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 40 && key.matches('^[a-z0-9_]+$');
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidUrl(val) {
+      return val is string && val.size() <= 1000 && (
+        val == '' || val.matches('^https://.*') || val.matches('^http://.*')
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidPlayerAuth(data) {
+      return data.keys().hasAll(['usernameKey', 'salt', 'passwordHash', 'createdAt'])
+        && data.keys().hasOnly(['usernameKey', 'salt', 'passwordHash', 'createdAt'])
+        && isValidUsernameKey(data.usernameKey)
+        && isNonEmptyStr(data.salt, 128)
+        && isNonEmptyStr(data.passwordHash, 256)
+        && data.createdAt == request.time;
+    }
+
+    function isValidPlayerAccountCreate(data) {
+      return data.keys().hasAll(['usernameKey', 'displayUsername', 'balance', 'points', 'status', 'createdAt'])
+        && data.keys().hasOnly(['usernameKey', 'displayUsername', 'balance', 'points', 'status', 'createdAt', 'updatedAt'])
+        && isValidUsernameKey(data.usernameKey)
+        && isNonEmptyStr(data.displayUsername, 40)
+        && data.balance == 0
+        && data.points == 0
+        && data.status == 'active'
+        && data.createdAt == request.time;
+    }
+
+    function isValidPlayerAccountAdminUpdate(data) {
+      return data.keys().hasAll(['usernameKey', 'displayUsername', 'balance', 'points', 'status', 'createdAt'])
+        && data.keys().hasOnly(['usernameKey', 'displayUsername', 'balance', 'points', 'status', 'createdAt', 'updatedAt'])
+        && isValidUsernameKey(data.usernameKey)
+        && isNonEmptyStr(data.displayUsername, 40)
+        && (data.balance is int || data.balance is float)
+        && (data.points is int || data.points is float)
+        && (data.status == 'active' || data.status == 'suspended');
+    }
+
+    function isValidStatRequestCreate(data) {
+      return data.keys().hasAll(['ocName', 'role', 'agency', 'requesterKey', 'status', 'dossierUsed', 'createdAt'])
+        && data.keys().hasOnly(['ocName', 'role', 'agency', 'requesterKey', 'status', 'dossierUsed', 'createdAt'])
+        && isNonEmptyStr(data.ocName, 120)
+        && isNonEmptyStr(data.role, 120)
+        && isStr(data.agency, 150)
+        && isValidUsernameKey(data.requesterKey)
+        && data.status == 'pending'
+        && data.dossierUsed == false
+        && data.createdAt == request.time;
+    }
+
+    function isValidStatRequestUpdate(data) {
+      return data.keys().hasAll(['ocName', 'role', 'agency', 'requesterKey', 'status', 'dossierUsed', 'createdAt'])
+        && data.keys().hasOnly(['ocName', 'role', 'agency', 'requesterKey', 'status', 'stats', 'totalScore', 'tier', 'adminNote', 'dossierUsed', 'createdAt', 'rolledAt'])
+        && isNonEmptyStr(data.ocName, 120)
+        && isNonEmptyStr(data.role, 120)
+        && isStr(data.agency, 150)
+        && isValidUsernameKey(data.requesterKey)
+        && (data.status == 'pending' || data.status == 'rolled' || data.status == 'rejected')
+        && data.dossierUsed is bool;
+    }
+
+    function isValidDossier(data) {
+      return data.keys().hasAll(['type', 'status', 'ownerKey', 'displayName', 'fields', 'createdAt'])
+        && data.keys().hasOnly(['type', 'status', 'ownerKey', 'displayName', 'statRequestId', 'fields', 'avatarUrl', 'adminNote', 'createdAt', 'updatedAt'])
+        && (data.type == 'artist' || data.type == 'enterprise' || data.type == 'other')
+        && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && isValidUsernameKey(data.ownerKey)
+        && isNonEmptyStr(data.displayName, 150)
+        && data.fields is map
+        && (!('avatarUrl' in data) || isValidUrl(data.avatarUrl))
+        && (!('statRequestId' in data) || isStr(data.statRequestId, 128))
+        && (!('adminNote' in data) || isStr(data.adminNote, 600));
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'category', 'body', 'pinned', 'createdAt'])
+        && data.keys().hasOnly(['title', 'category', 'body', 'pinned', 'createdAt', 'updatedAt'])
+        && isNonEmptyStr(data.title, 200)
+        && (data.category == 'general' || data.category == 'rules' || data.category == 'event' || data.category == 'finance' || data.category == 'update')
+        && isNonEmptyStr(data.body, 10000)
+        && data.pinned is bool;
+    }
+
+    function isValidMission(data) {
+      return data.keys().hasAll(['title', 'category', 'reward', 'description', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'category', 'reward', 'deadline', 'description', 'status', 'createdAt'])
+        && isNonEmptyStr(data.title, 200)
+        && (data.category == 'personal' || data.category == 'enterprise' || data.category == 'artist' || data.category == 'event' || data.category == 'other')
+        && isNonEmptyStr(data.reward, 200)
+        && (!('deadline' in data) || isStr(data.deadline, 100))
+        && isNonEmptyStr(data.description, 6000)
+        && (data.status == 'open' || data.status == 'closed');
+    }
+
+    function isValidMissionComment(data) {
+      return data.keys().hasAll(['missionId', 'dossierId', 'ocName', 'ocType', 'note', 'createdAt'])
+        && data.keys().hasOnly(['missionId', 'dossierId', 'ocName', 'ocType', 'note', 'createdAt'])
+        && isValidId(data.missionId)
+        && isValidId(data.dossierId)
+        && isNonEmptyStr(data.ocName, 150)
+        && (data.ocType == 'artist' || data.ocType == 'enterprise' || data.ocType == 'other')
+        && isNonEmptyStr(data.note, 1000)
+        && data.createdAt == request.time;
+    }
+
+    function isValidSocialPost(data) {
+      return data.keys().hasAll(['ocName', 'ocHandle', 'ocRole', 'postType', 'content', 'likes', 'waterArmyBoost', 'createdAt'])
+        && data.keys().hasOnly(['ocName', 'ocHandle', 'ocRole', 'postType', 'hashtags', 'content', 'mediaUrl', 'likes', 'waterArmyBoost', 'createdAt'])
+        && isNonEmptyStr(data.ocName, 150)
+        && isNonEmptyStr(data.ocHandle, 80)
+        && (data.ocRole == 'artist' || data.ocRole == 'enterprise' || data.ocRole == 'other' || data.ocRole == 'media')
+        && (data.postType == 'status' || data.postType == 'photo' || data.postType == 'statement' || data.postType == 'promotion' || data.postType == 'trending')
+        && (!('hashtags' in data) || isStr(data.hashtags, 300))
+        && isNonEmptyStr(data.content, 5000)
+        && (!('mediaUrl' in data) || isValidUrl(data.mediaUrl))
+        && data.likes is int && data.likes >= 0
+        && data.waterArmyBoost is bool;
+    }
+
+    function isValidConfession(data) {
+      return data.keys().hasAll(['code', 'tone', 'content', 'status', 'waterArmyBoost', 'createdAt'])
+        && data.keys().hasOnly(['code', 'tone', 'targetName', 'content', 'status', 'waterArmyBoost', 'createdAt'])
+        && isNonEmptyStr(data.code, 32)
+        && (data.tone == 'praise' || data.tone == 'expose' || data.tone == 'rumor' || data.tone == 'vent' || data.tone == 'support')
+        && (!('targetName' in data) || isStr(data.targetName, 150))
+        && isNonEmptyStr(data.content, 4000)
+        && (data.status == 'visible' || data.status == 'hidden')
+        && data.waterArmyBoost is bool;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['category', 'title', 'creatorOc', 'releaseDate', 'details', 'status', 'createdAt'])
+        && data.keys().hasOnly(['category', 'title', 'creatorOc', 'agency', 'releaseDate', 'details', 'coverUrl', 'linkUrl', 'status', 'createdAt'])
+        && (data.category == 'music' || data.category == 'film' || data.category == 'trailer_music' || data.category == 'trailer_film' || data.category == 'variety' || data.category == 'event' || data.category == 'magazine' || data.category == 'brand' || data.category == 'weekly')
+        && isNonEmptyStr(data.title, 200)
+        && isNonEmptyStr(data.creatorOc, 150)
+        && (!('agency' in data) || isStr(data.agency, 150))
+        && isNonEmptyStr(data.releaseDate, 60)
+        && isNonEmptyStr(data.details, 6000)
+        && (!('coverUrl' in data) || isValidUrl(data.coverUrl))
+        && (!('linkUrl' in data) || isValidUrl(data.linkUrl))
+        && (data.status == 'pending' || data.status == 'published' || data.status == 'rejected');
+    }
+
+    function isValidWaterArmyOrder(data) {
+      return data.keys().hasAll(['receiptCode', 'playerUsernameKey', 'ocName', 'packageId', 'packageName', 'paymentMethod', 'price', 'targetSource', 'targetRef', 'direction', 'brief', 'status', 'createdAt'])
+        && data.keys().hasOnly(['receiptCode', 'playerUsernameKey', 'ocName', 'packageId', 'packageName', 'paymentMethod', 'price', 'targetSource', 'targetRef', 'direction', 'brief', 'status', 'adminNote', 'createdAt', 'reviewedAt'])
+        && isValidId(data.receiptCode)
+        && isValidUsernameKey(data.playerUsernameKey)
+        && isNonEmptyStr(data.ocName, 150)
+        && isNonEmptyStr(data.packageId, 60)
+        && isNonEmptyStr(data.packageName, 150)
+        && (data.paymentMethod == 'balance' || data.paymentMethod == 'points')
+        && (data.price is int || data.price is float) && data.price > 0
+        && (data.targetSource == 'social' || data.targetSource == 'confession' || data.targetSource == 'product' || data.targetSource == 'other')
+        && isNonEmptyStr(data.targetRef, 300)
+        && (data.direction == 'boost' || data.direction == 'defame' || data.direction == 'clean' || data.direction == 'trend')
+        && isNonEmptyStr(data.brief, 3000)
+        && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && (!('adminNote' in data) || isStr(data.adminNote, 600));
+    }
+
+    function isValidOrderStatus(data) {
+      return data.keys().hasAll(['receiptCode', 'status', 'note', 'packageName', 'updatedAt'])
+        && data.keys().hasOnly(['receiptCode', 'status', 'note', 'packageName', 'updatedAt'])
+        && isValidId(data.receiptCode)
+        && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && isStr(data.note, 600)
+        && isNonEmptyStr(data.packageName, 150);
+    }
+
+    function isValidTaxSalary(data) {
+      return data.keys().hasAll(['playerUsernameKey', 'ocName', 'entryType', 'currencyType', 'grossAmount', 'taxRate', 'netAmount', 'period', 'appliedToAccount', 'createdAt'])
+        && data.keys().hasOnly(['playerUsernameKey', 'ocName', 'entryType', 'currencyType', 'grossAmount', 'taxRate', 'netAmount', 'period', 'note', 'appliedToAccount', 'createdAt'])
+        && isValidUsernameKey(data.playerUsernameKey)
+        && isNonEmptyStr(data.ocName, 150)
+        && (data.entryType == 'salary' || data.entryType == 'tax' || data.entryType == 'bonus' || data.entryType == 'fine')
+        && (data.currencyType == 'balance' || data.currencyType == 'points')
+        && (data.grossAmount is int || data.grossAmount is float)
+        && (data.taxRate is int || data.taxRate is float)
+        && (data.netAmount is int || data.netAmount is float)
+        && isNonEmptyStr(data.period, 60)
+        && (!('note' in data) || isStr(data.note, 600))
+        && data.appliedToAccount is bool;
+    }
+
+    // --- Collection Rules ---
+
+    // Player credentials: NO public listing! Single-doc lookup for salted scrypt login check.
+    match /playerAuth/{usernameKey} {
+      allow get: if isValidUsernameKey(usernameKey);
+      allow list: if isAdmin();
+      allow create: if isValidUsernameKey(usernameKey) && isValidPlayerAuth(incoming()) && incoming().usernameKey == usernameKey;
+      allow update, delete: if isAdmin();
+    }
+
+    // Player wallet accounts: NO public list scraping. Admin has full read/write.
+    match /playerAccounts/{usernameKey} {
+      allow get: if isValidUsernameKey(usernameKey);
+      allow list: if isAdmin();
+      allow create: if isValidUsernameKey(usernameKey) && isValidPlayerAccountCreate(incoming()) && incoming().usernameKey == usernameKey;
+      allow update: if isAdmin() && isValidUsernameKey(usernameKey) && isValidPlayerAccountAdminUpdate(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin();
+    }
+
+    // Artist stat requests & rolled results: public view so players can verify approved rolled stats;
+    // ONLY Admin (yui300910@gmail.com) can roll/update/delete stats!
+    match /statRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId) && isValidStatRequestCreate(incoming()) && exists(/databases/$(database)/documents/playerAccounts/$(incoming().requesterKey));
+      allow update: if isValidId(requestId) && isValidStatRequestUpdate(incoming()) && (
+        (isAdmin() && incoming().createdAt == existing().createdAt) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['dossierUsed']) && existing().status == 'rolled' && existing().dossierUsed == false && incoming().dossierUsed == true)
+      );
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // Registration dossiers: Artist dossiers require an existing rolled StatRequest!
+    match /dossiers/{dossierId} {
+      allow get: if isValidId(dossierId);
+      allow list: if true;
+      allow create: if isValidId(dossierId)
+        && isValidDossier(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/playerAccounts/$(incoming().ownerKey))
+        && (
+          incoming().type != 'artist' || (
+            'statRequestId' in incoming()
+            && isValidId(incoming().statRequestId)
+            && get(/databases/$(database)/documents/statRequests/$(incoming().statRequestId)).data.status == 'rolled'
+            && get(/databases/$(database)/documents/statRequests/$(incoming().statRequestId)).data.dossierUsed == false
+          )
+        );
+      allow update: if isAdmin() && isValidId(dossierId) && isValidDossier(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(dossierId);
+    }
+
+    // Announcements: Admin-only write
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // Missions: Admin-only write; Approved OCs can comment to claim missions
+    match /missions/{missionId} {
+      allow get: if isValidId(missionId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(missionId) && isValidMission(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(missionId) && isValidMission(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(missionId);
+
+      match /comments/{commentId} {
+        allow get: if isValidId(missionId) && isValidId(commentId);
+        allow list: if true;
+        allow create: if isValidId(missionId)
+          && isValidId(commentId)
+          && isValidMissionComment(incoming())
+          && incoming().missionId == missionId
+          && exists(/databases/$(database)/documents/missions/$(missionId))
+          && get(/databases/$(database)/documents/dossiers/$(incoming().dossierId)).data.status == 'approved';
+        allow update, delete: if isAdmin() && isValidId(missionId) && isValidId(commentId);
+      }
+    }
+
+    // Social network posts: OC-only identity
+    match /socialPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if true;
+      allow create: if isValidId(postId) && isValidSocialPost(incoming()) && incoming().createdAt == request.time && incoming().likes == 0 && (incoming().waterArmyBoost == false || isAdmin());
+      allow update: if isValidId(postId) && isValidSocialPost(incoming()) && (
+        isAdmin() ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) && incoming().likes == existing().likes + 1)
+      );
+      allow delete: if isAdmin() && isValidId(postId);
+    }
+
+    // Anonymous confessions: 100% anonymous, zero author identifier stored
+    match /confessions/{confessionId} {
+      allow get: if isValidId(confessionId);
+      allow list: if resource.data.status == 'visible' || isAdmin();
+      allow create: if isValidId(confessionId) && isValidConfession(incoming()) && incoming().status == 'visible' && (incoming().waterArmyBoost == false || isAdmin()) && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(confessionId);
+    }
+
+    // Entertainment products: players submit as pending; admin publishes/edits/deletes
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isValidId(productId) && isValidProduct(incoming()) && incoming().createdAt == request.time && (isAdmin() || incoming().status == 'pending');
+      allow update: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Water army orders: STRICTLY Admin-only read/list/update/delete!
+    match /waterArmyOrders/{orderId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidWaterArmyOrder(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/playerAccounts/$(incoming().playerUsernameKey));
+      allow update: if isAdmin() && isValidId(orderId) && isValidWaterArmyOrder(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Receipt status tracker: NO public listing! Readable only with exact non-guessable receiptCode.
+    match /orderStatuses/{receiptCode} {
+      allow get: if isValidId(receiptCode);
+      allow list: if isAdmin();
+      allow create: if isValidId(receiptCode) && isValidOrderStatus(incoming()) && incoming().receiptCode == receiptCode && incoming().status == 'pending' && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(receiptCode) && isValidOrderStatus(incoming());
+      allow delete: if isAdmin() && isValidId(receiptCode);
+    }
+
+    // Tax & Salary ledger: 100% Admin-only!
+    match /taxSalaryRecords/{recordId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

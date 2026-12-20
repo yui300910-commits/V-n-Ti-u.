@@ -1,0 +1,6 @@
+{
+  "name": "Vân Tiêu — Hồ Sơ Giới Giải Trí",
+  "description": "Cổng lưu trữ, báo danh, chỉ số nghệ sĩ, mạng xã hội OC, confession ẩn danh, sản phẩm, nhiệm vụ, thuê thuỷ quân và quản trị tài chính thuế lương dành cho thế giới nhập vai showbiz.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
